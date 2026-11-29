@@ -1,8 +1,13 @@
+using System.IO;
+using System.Security;
 using Microsoft.Win32;
 
 namespace AgentImageViewer.Services;
 
-/// <summary>Registers the viewer under HKCU\...\Run so it starts with Windows.</summary>
+/// <summary>
+/// Registers the viewer under HKCU\...\Run so it starts with Windows. Policy or security software may forbid access
+/// to that key; the viewer then simply does not start with Windows, so access errors are reported, never thrown.
+/// </summary>
 public static class StartupRegistration
 {
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -12,28 +17,54 @@ public static class StartupRegistration
 
     /// <summary>
     /// Whether the viewer is registered, whichever exe the entry points to: after the exe has moved, the old entry
-    /// still starts a viewer at logon, so it must show as enabled and be removable.
+    /// still starts a viewer at logon, so it must show as enabled and be removable. False when the key can't be read.
     /// </summary>
-    public static bool IsEnabled
+    public static bool IsEnabled => ReadCommand() is not null;
+
+    /// <summary>
+    /// Registers this exe (replacing an entry for another path) or removes the entry. Writes only when that changes
+    /// something. Returns false when the key could not be written.
+    /// </summary>
+    public static bool SetEnabled(bool enabled)
     {
-        get
+        var current = ReadCommand();
+        if (enabled ? current == Command : current is null)
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath);
-            return key?.GetValue(ValueName) is string;
+            return true;
+        }
+
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath);
+            if (enabled)
+            {
+                key.SetValue(ValueName, Command);
+            }
+            else
+            {
+                key.DeleteValue(ValueName, throwOnMissingValue: false);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (IsAccessFailure(ex))
+        {
+            return false;
         }
     }
 
-    /// <summary>Registers this exe (replacing an entry for another path) or removes the entry.</summary>
-    public static void SetEnabled(bool enabled)
+    private static string? ReadCommand()
     {
-        using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath);
-        if (enabled)
+        try
         {
-            key.SetValue(ValueName, Command);
+            using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath);
+            return key?.GetValue(ValueName) as string;
         }
-        else
+        catch (Exception ex) when (IsAccessFailure(ex))
         {
-            key.DeleteValue(ValueName, throwOnMissingValue: false);
+            return null;
         }
     }
+
+    private static bool IsAccessFailure(Exception ex) => ex is UnauthorizedAccessException or SecurityException or IOException;
 }

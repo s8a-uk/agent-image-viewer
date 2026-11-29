@@ -173,6 +173,64 @@ class AntigravityTests(TempDirTestCase):
         self.assertEqual(("Checking both.", "conv-1:3"), hook.antigravity_text(steps, "5", "/b.png", "conv-1"))
         self.assertIsNone(hook.antigravity_text(steps, "5", "/c.png", "conv-1"))
 
+    def test_an_earlier_turn_reading_the_same_path_is_not_taken_while_this_turn_is_unwritten(self):
+        steps = [
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "Old.", "tool_calls": [{"name": "read_file", "args": {"Path": "/a.png"}}]},
+            {"step_index": 2, "type": "GENERIC", "content": "Showing binary file"},
+            {"step_index": 3, "type": "USER_INPUT", "content": "Again."},
+        ]
+
+        self.assertIsNone(hook.antigravity_text(steps, "5", "/a.png", "conv-1"))
+
+        steps.append({"step_index": 4, "type": "PLANNER_RESPONSE", "content": "New.", "tool_calls": [{"name": "read_file", "args": {"Path": "/a.png"}}]})
+        self.assertEqual(("New.", "conv-1:4"), hook.antigravity_text(steps, "5", "/a.png", "conv-1"))
+
+
+class CardTextTests(unittest.TestCase):
+    def test_no_transcript_gives_no_text_without_waiting(self):
+        event = hook.ToolEvent("claude-code", "s-1", "", "", "toolu_1")
+        wait, hook.FLUSH_WAIT_SEC = hook.FLUSH_WAIT_SEC, 60
+        try:
+            self.assertEqual(("", ""), hook.card_text(event))
+        finally:
+            hook.FLUSH_WAIT_SEC = wait
+
+
+class OnToolUseTests(TempDirTestCase):
+    def test_without_the_viewer_inline_images_are_not_saved(self):
+        find_exe, hook.find_exe = hook.find_exe, lambda: None
+        try:
+            hook.on_tool_use({
+                "hook_event_name": "PostToolUse", "session_id": "s-1", "tool_use_id": "toolu_1",
+                "tool_name": "mcp__browser__screenshot", "tool_input": {},
+                "tool_response": {"content": [{"type": "image", "data": "aGk=", "mimeType": "image/png"}]},
+            })
+        finally:
+            hook.find_exe = find_exe
+
+        self.assertFalse(hook.WORK_DIR.exists() and any(hook.WORK_DIR.iterdir()))
+
+
+class FindExeTests(unittest.TestCase):
+    def setUp(self):
+        self._saved = (hook.glob.glob, hook.windows_local_app_data, hook.os.environ.pop(hook.EXE_ENV, None))
+        self.hits = ["/mnt/c/Users/alice/AppData/Local/Programs/AgentImageViewer/AgentImageViewer.exe",
+                     "/mnt/c/Users/bob/AppData/Local/Programs/AgentImageViewer/AgentImageViewer.exe"]
+        hook.glob.glob = lambda _: list(self.hits)
+
+    def tearDown(self):
+        hook.glob.glob, hook.windows_local_app_data, env = self._saved
+        if env is not None:
+            hook.os.environ[hook.EXE_ENV] = env
+
+    def test_with_several_users_this_users_exe_is_taken(self):
+        hook.windows_local_app_data = lambda: "/mnt/c/Users/bob/AppData/Local"
+        self.assertEqual(self.hits[1], hook.find_exe())
+
+    def test_when_windows_cannot_be_asked_the_first_is_taken(self):
+        hook.windows_local_app_data = lambda: ""
+        self.assertEqual(self.hits[0], hook.find_exe())
+
 
 class PostArgsTests(unittest.TestCase):
     def event(self):

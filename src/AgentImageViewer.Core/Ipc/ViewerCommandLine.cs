@@ -90,7 +90,15 @@ public static class ViewerCommandLine
             return false;
         }
 
-        result.Paths = paths.Select(Path.GetFullPath).ToList();
+        try
+        {
+            result.Paths = paths.Select(Path.GetFullPath).ToList();
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            error = $"Invalid image path: {ex.Message}";
+            return false;
+        }
 
         if (textFile is not null)
         {

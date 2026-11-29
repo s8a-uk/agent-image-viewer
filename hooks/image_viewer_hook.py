@@ -206,7 +206,9 @@ def antigravity_text(steps: list[dict], step: str, path: str, session: str) -> t
     """(text, group) for the read_file of `path` in step `step`, or None while it is not written yet.
 
     The model's text and its tool calls are one PLANNER_RESPONSE step before the tool's own step, so
-    that step is both the text and, with the session, the group.
+    that step is both the text and, with the session, the group. A planner at step p with n tool calls
+    runs them as steps p+1..p+n, so only a planner whose range holds `step` can be the one: an earlier
+    turn that read the same path must not be taken while this turn's planner is still unwritten.
     """
     try:
         before = int(step)
@@ -217,7 +219,10 @@ def antigravity_text(steps: list[dict], step: str, path: str, session: str) -> t
         index = entry.get("step_index")
         if not isinstance(index, int) or index >= before or entry.get("type") != "PLANNER_RESPONSE":
             continue
-        if any((c.get("args") or {}).get("Path") == path for c in entry.get("tool_calls") or [] if isinstance(c, dict)):
+        calls = [c for c in entry.get("tool_calls") or [] if isinstance(c, dict)]
+        if before > index + len(calls):
+            continue
+        if any((c.get("args") or {}).get("Path") == path for c in calls):
             planner = entry
     if planner is None:
         return None
@@ -242,17 +247,32 @@ def read_jsonl(path: str) -> list[dict]:
 
 def card_text(event: ToolEvent) -> tuple[str, str]:
     """Waits until the agent has written the tool call, then returns (text, group); ("", "") if it never does."""
+    if not event.transcript:
+        return "", ""
     deadline = time.monotonic() + FLUSH_WAIT_SEC
+    last_stat = None
     while True:
-        if event.agent == "claude-code":
-            found = claude_code_text(claude_code_turn(event.transcript), event.call)
-        else:
-            found = antigravity_text(read_jsonl(event.transcript), event.call, event.path, event.session)
-        if found is not None:
-            return found
+        # A transcript can be tens of MB; parse it again only once it has changed.
+        stat = file_stat(event.transcript)
+        if stat != last_stat:
+            last_stat = stat
+            if event.agent == "claude-code":
+                found = claude_code_text(claude_code_turn(event.transcript), event.call)
+            else:
+                found = antigravity_text(read_jsonl(event.transcript), event.call, event.path, event.session)
+            if found is not None:
+                return found
         if time.monotonic() >= deadline:
             return "", ""
         time.sleep(FLUSH_POLL_SEC)
+
+
+def file_stat(path: str) -> tuple[int, int] | None:
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
 
 
 # --- Talking to the viewer --------------------------------------------------------------------
@@ -290,8 +310,26 @@ def find_exe() -> str | None:
     exe = os.environ.get(EXE_ENV)
     if exe:
         return exe
-    hits = glob.glob(EXE_GLOB)
+    hits = sorted(glob.glob(EXE_GLOB))
+    if len(hits) > 1:
+        # Installed for several Windows users: only this user's exe is accepted by its running viewer.
+        local = windows_local_app_data()
+        mine = [h for h in hits if local and h.lower().startswith(local.lower() + "/")]
+        return mine[0] if mine else hits[0]
     return hits[0] if hits else None
+
+
+def windows_local_app_data() -> str:
+    """The Windows user's %LOCALAPPDATA% as a WSL path, or "" when Windows can't be asked."""
+    try:
+        # Run from C:\ to avoid cmd.exe's warning about a UNC working directory.
+        out = subprocess.run(["cmd.exe", "/c", "echo %LOCALAPPDATA%"], cwd="/mnt/c", capture_output=True,
+                             text=True, timeout=POST_TIMEOUT_SEC, check=False).stdout.strip()
+        if not out or "%" in out:
+            return ""
+        return subprocess.check_output(["wslpath", "-u", out], text=True, timeout=POST_TIMEOUT_SEC).strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def to_windows_path(path: pathlib.Path | str) -> str:
@@ -318,8 +356,11 @@ def snapshot(event: ToolEvent) -> list[pathlib.Path]:
 
 
 def on_tool_use(data: dict) -> None:
+    # Checked first: parsing already saves a tool's inline images, which nothing would post or delete.
+    if not find_exe():
+        return
     event = parse_event(data)
-    if event is None or not find_exe():
+    if event is None:
         return
     copies = snapshot(event)
     if not copies:
