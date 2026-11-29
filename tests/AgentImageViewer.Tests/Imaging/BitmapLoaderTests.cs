@@ -79,14 +79,27 @@ public sealed class BitmapLoaderTests : IDisposable
     }
 
     [Theory]
+    [InlineData(1920, 1080, 1920, 1080)]
+    [InlineData(1920, 1080, 960, 540)]
+    [InlineData(30000, 30000, 8192, 8192)]
+    [InlineData(1, 100000000, 1, 64 * 1024 * 1024)]
+    [InlineData(2, 100000000, 1, 50000000)]
+    public void DecodeHeight_follows_the_width_until_the_pixel_budget(int width, int height, int decodeWidth, int expected)
+    {
+        Assert.Equal(expected, BitmapLoader.DecodeHeight(width, height, decodeWidth));
+    }
+
+    [Theory]
     [InlineData(30000, 30000)]
     [InlineData(20000, 50000)]
     [InlineData(65535, 65535)]
+    [InlineData(1, 100000000)]
+    [InlineData(1, int.MaxValue)]
     public void A_huge_image_is_decoded_within_the_pixel_budget(int width, int height)
     {
         var decodeWidth = BitmapLoader.DecodeWidth(width, height);
-        var decodeHeight = (long)Math.Ceiling(height * (double)decodeWidth / width);
+        var decodeHeight = BitmapLoader.DecodeHeight(width, height, decodeWidth);
 
-        Assert.True(decodeWidth * decodeHeight <= BitmapLoader.MaxPixelCount + decodeWidth);
+        Assert.True((long)decodeWidth * decodeHeight <= BitmapLoader.MaxPixelCount);
     }
 }

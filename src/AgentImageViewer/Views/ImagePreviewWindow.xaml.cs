@@ -1,10 +1,12 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using AgentImageViewer.Imaging;
+using AgentImageViewer.Interop;
 
 namespace AgentImageViewer.Views;
 
@@ -41,12 +43,14 @@ public partial class ImagePreviewWindow : Window
         _pixelSize = TryReadPixelSize(image.CachedPath) ?? (image.Thumbnail.PixelWidth, image.Thumbnail.PixelHeight);
         _ = LoadFullImageAsync(image.CachedPath);
 
-        // Place on the owner's monitor before maximizing, so the overlay covers that monitor.
-        Left = owner.Left;
-        Top = owner.Top;
-        Width = owner.ActualWidth;
-        Height = owner.ActualHeight;
-        SourceInitialized += (_, _) => WindowState = WindowState.Maximized;
+        // Place on the owner's monitor before maximizing, so the overlay covers that monitor. Moved in physical
+        // pixels: Left and Top are converted at the system DPI until the window is shown, which on a monitor with
+        // another scale factor would put it, and so its maximized state, on the wrong monitor.
+        SourceInitialized += (_, _) =>
+        {
+            WindowSnapper.MoveToMonitorOf(new WindowInteropHelper(this).Handle, new WindowInteropHelper(owner).Handle);
+            WindowState = WindowState.Maximized;
+        };
         Stage.SizeChanged += (_, _) =>
         {
             SizeImage();

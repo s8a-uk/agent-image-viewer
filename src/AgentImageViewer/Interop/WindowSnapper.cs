@@ -180,6 +180,24 @@ public sealed class WindowSnapper
         }
     }
 
+    /// <summary>
+    /// Moves <paramref name="window"/> onto the work area of the monitor <paramref name="owner"/> is on, in physical
+    /// pixels. Call it before maximizing a window that is not shown yet: its WPF Left and Top are converted at the
+    /// system DPI until it is shown, so with mixed scale factors they can name a point on another monitor.
+    /// </summary>
+    public static void MoveToMonitorOf(IntPtr window, IntPtr owner)
+    {
+        var info = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
+        if (window == IntPtr.Zero || owner == IntPtr.Zero
+            || !GetMonitorInfo(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), ref info))
+        {
+            return;
+        }
+
+        var work = info.rcWork;
+        SetWindowPos(window, IntPtr.Zero, work.Left, work.Top, work.Right - work.Left, work.Bottom - work.Top, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
     /// <summary>Moves the window's top-left corner to the given physical screen position, keeping its size.</summary>
     public void MoveTo(double left, double top)
     {
